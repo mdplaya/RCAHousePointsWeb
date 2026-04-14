@@ -132,11 +132,18 @@ async function getSnapshot(session, { interactive = false } = {}) {
   const { stdout } = await runAgentBrowser(session, args, {
     timeout: 60_000,
   });
+
+  if (!stdout || !stdout.trim()) {
+    throw new Error(
+      "The browser returned an empty snapshot. Make sure agent-browser is fully installed by running: agent-browser install",
+    );
+  }
+
   return stdout;
 }
 
 function extractRefFromLine(line) {
-  const match = line.match(/\[ref=([^\]]+)\]/);
+  const match = line.match(/\bref=([^\]\s,]+)/);
   return match ? `@${match[1]}` : null;
 }
 
@@ -154,7 +161,7 @@ function findRef(snapshot, predicate) {
 
 function parseCurrentCalendar(snapshot) {
   const match = snapshot.match(
-    /- text: (January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/,
+    /"(January|February|March|April|May|June|July|August|September|October|November|December) (\d{4})"/,
   );
 
   if (!match) {
@@ -167,9 +174,23 @@ function parseCurrentCalendar(snapshot) {
   };
 }
 
-async function clickRef(session, ref) {
+async function clickNamedRef(session, snapshot, description, predicate) {
+  const ref = findRef(snapshot, predicate);
+
   if (!ref) {
-    throw new Error("A required control could not be located.");
+    if (DEBUG_ENABLED) {
+      const dumpPath = path.join(
+        os.tmpdir(),
+        `rca-snapshot-${Date.now()}.txt`,
+      );
+      await fs.writeFile(dumpPath, snapshot, "utf8").catch(() => {});
+      console.error(`[RCA DEBUG] Snapshot dumped to: ${dumpPath}`);
+    }
+
+    throw new Error(
+      `A required control could not be located: ${description}. ` +
+        `Set RCA_DEBUG=1 and retry for a full snapshot dump.`,
+    );
   }
 
   await runAgentBrowser(session, ["click", ref], {
@@ -417,21 +438,21 @@ async function ensureDateRangeMode(session) {
     return;
   }
 
-  const dateFilterRef = findRef(
+  await clickNamedRef(
+    session,
     snapshot,
+    'date-filter combobox ("Filter By Date Filter By Category")',
     (line) => line.includes('combobox "Filter By Date Filter By Category"'),
   );
-
-  await clickRef(session, dateFilterRef);
   await delay(250);
 
   const optionsSnapshot = await getSnapshot(session, { interactive: true });
-  const dateRangeRef = findRef(
+  await clickNamedRef(
+    session,
     optionsSnapshot,
+    '"Date range" option',
     (line) => line.includes('option "Date range"'),
   );
-
-  await clickRef(session, dateRangeRef);
   await delay(300);
 }
 
@@ -440,40 +461,49 @@ async function setDateField(session, labelText, targetDate) {
     targetDate.day,
   )}, ${targetDate.year}`;
   const snapshot = await getSnapshot(session);
-  const triggerRef = findRef(
+  await clickNamedRef(
+    session,
     snapshot,
-    (line) => line.includes(`button "${labelText}"`) && line.includes("[ref="),
+    `"${labelText}" date-picker button`,
+    (line) => line.includes(`button "${labelText}"`),
   );
-
-  await clickRef(session, triggerRef);
   await delay(250);
+
+  let targetMonthSnapshot = null;
 
   for (let attempt = 0; attempt < 36; attempt += 1) {
     const calendarSnapshot = await getSnapshot(session);
     const current = parseCurrentCalendar(calendarSnapshot);
 
     if (current.month === targetDate.month && current.year === targetDate.year) {
+      targetMonthSnapshot = calendarSnapshot;
       break;
     }
 
     const moveForward =
       current.year < targetDate.year ||
       (current.year === targetDate.year && current.month < targetDate.month);
-    const navRef = findRef(
+    const direction = moveForward ? "next" : "previous";
+    await clickNamedRef(
+      session,
       calendarSnapshot,
-      (line) =>
-        line.includes(
-          `button "Go to ${moveForward ? "next" : "previous"} month"`,
-        ),
+      `"Go to ${direction} month" button`,
+      (line) => line.includes(`button "Go to ${direction} month"`),
     );
-
-    await clickRef(session, navRef);
     await delay(150);
   }
 
-  await browserEval(session, buildSelectCurrentMonthDayScript(targetDate.day), {
-    timeout: 30_000,
-  });
+  if (!targetMonthSnapshot) {
+    throw new Error(`Could not navigate the calendar to ${MONTHS[targetDate.month - 1]} ${targetDate.year}.`);
+  }
+
+  const dayStr = String(targetDate.day);
+  await clickNamedRef(
+    session,
+    targetMonthSnapshot,
+    `day ${dayStr} in ${MONTHS[targetDate.month - 1]} ${targetDate.year}`,
+    (line) => line.includes(`gridcell "${dayStr}"`) && !line.includes("[disabled"),
+  );
   await delay(250);
 
   const selectedText = await browserEval(
@@ -539,7 +569,7 @@ async function configureReportPage(session, filters) {
   );
 
   if (runNewQueryRef) {
-    await clickRef(session, runNewQueryRef);
+    await runAgentBrowser(session, ["click", runNewQueryRef], { timeout: 60_000 });
     await delay(350);
   }
 

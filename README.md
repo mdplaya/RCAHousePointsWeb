@@ -11,6 +11,20 @@ Local React app for generating the RCA House Points workbook from the Staff port
 - Saves the final Excel workbook into `~/Documents/RCA House Points Reports`
 - Shows previous reports and opens them in Excel when clicked
 
+## Prerequisites
+
+This app requires [`agent-browser`](https://agent-browser.dev/), a browser automation CLI, to be installed **before** running for the first time.
+
+**macOS (Homebrew):**
+```bash
+brew install agent-browser
+agent-browser install
+```
+
+**Other platforms:** See [agent-browser.dev](https://agent-browser.dev/) for installation instructions.
+
+> `agent-browser install` downloads the browser binaries. If you skip it, report generation will fail with "A required control could not be located."
+
 ## Run it
 
 ```bash
